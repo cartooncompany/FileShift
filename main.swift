@@ -4,8 +4,15 @@ import SwiftUI
 final class Model: ObservableObject {
   @Published var files = [URL]()
   @Published var choices = [String]()
-  @Published var query = "" { didSet { index = 0 } }
+  @Published var query = "" {
+    didSet {
+      index = 0
+      hover = nil
+    }
+  }
   @Published var index = 0
+  @Published var hover: Int?
+  @Published var failed = false
   @Published var status = "Finder에서 파일을 선택한 뒤 단축키를 누르세요."
   @Published var busy = false
   @Published var quality = 85.0
@@ -20,6 +27,7 @@ final class Model: ObservableObject {
     guard !busy else { return }
     files = urls
     choices = []
+    failed = false
     outputs = []
     query = ""
     status = "선택한 파일을 확인하고 있어요."
@@ -40,6 +48,7 @@ final class Model: ObservableObject {
     let urls = files
     let value = Int(quality)
     busy = true
+    failed = false
     outputs = []
     status = "변환 중 · " + action
     DispatchQueue.global(qos: .userInitiated).async {
@@ -49,7 +58,11 @@ final class Model: ObservableObject {
         do {
           self.outputs = try result.get()
           self.status = "완료 · \(self.outputs.count)개 저장"
-        } catch { self.status = error.localizedDescription + " · 이미 저장된 파일은 유지됩니다." }
+          controller.dismiss()
+        } catch {
+          self.failed = true
+          self.status = error.localizedDescription + " · 이미 저장된 파일은 유지됩니다."
+        }
       }
     }
   }
@@ -60,111 +73,203 @@ final class Model: ObservableObject {
   }
 }
 
-struct Palette: View {
-  @ObservedObject var m: Model
-  @FocusState var focus: Bool
-  var body: some View {
-    VStack(spacing: 12) {
-      HStack {
-        Image(systemName: "arrow.triangle.2.circlepath.circle.fill").foregroundStyle(.indigo).font(
-          .title)
-        Text("FileShift").font(.headline)
-        Spacer()
-        Text(m.shortcut).foregroundStyle(.secondary)
-        Button("파일 선택…") { m.browse() }.disabled(m.busy)
-        Button {
-          NSApp.keyWindow?.orderOut(nil)
-        } label: {
-          Image(systemName: "xmark.circle.fill")
-        }.buttonStyle(.plain).help("닫기 (Esc)")
-      }
-      if !m.files.isEmpty {
-        ScrollView {
-          VStack(spacing: 5) {
-            ForEach(m.files.indices, id: \.self) { i in
-              HStack {
-                Text("\(i+1)").foregroundStyle(.secondary)
-                Text(m.files[i].lastPathComponent).lineLimit(1).truncationMode(.middle)
-                Spacer()
-                if i > 0 {
-                  Button {
-                    m.files.swapAt(i, i - 1)
-                  } label: {
-                    Image(systemName: "arrow.up")
-                  }.help("병합 순서 올리기")
-                }
-              }
-            }
-          }.padding(5)
-        }.frame(height: m.files.count == 1 ? 30 : 82).disabled(m.busy)
-      }
-      Divider()
-      if m.files.isEmpty {
-        Spacer()
-        Image(systemName: "doc.on.doc").font(.system(size: 48)).foregroundStyle(.indigo)
-        Text("파일을 선택해 시작하세요").font(.title2.bold())
-        Text("PDF 여러 개를 선택하면 병합 순서를 바꿀 수 있어요.").foregroundStyle(.secondary)
-        Button("파일 선택…") { m.browse() }.buttonStyle(.borderedProminent).controlSize(.large)
-        Spacer()
-      } else {
-        HStack {
-          Image(systemName: "magnifyingglass")
-          TextField("작업이나 형식 검색", text: $m.query).textFieldStyle(.plain).font(.title2).focused(
-            $focus
-          ).onAppear { focus = true }
-        }
-        ScrollViewReader { proxy in
-          ScrollView {
-            VStack(spacing: 4) {
-              ForEach(Array(m.filtered.enumerated()), id: \.element) { i, action in
-                Button {
-                  m.index = i
-                  m.start(action)
-                } label: {
-                  HStack {
-                    Image(
-                      systemName: action == merge || action == album
-                        ? "square.stack" : "arrow.right.circle")
-                    Text(action.contains(" ") ? action : action + "로 변환")
-                    Spacer()
-                    if action == "JPG" { Text("품질 \(Int(m.quality))%").font(.caption) }
-                    if i == m.index { Image(systemName: "return") }
-                  }.padding(10).contentShape(Rectangle())
-                }.buttonStyle(.plain).background(
-                  i == m.index ? Color.indigo : .clear, in: RoundedRectangle(cornerRadius: 9)
-                ).foregroundStyle(i == m.index ? Color.white : .primary).id(i)
-              }
-            }
-          }.onChange(of: m.index) { _, n in proxy.scrollTo(n) }
-        }.disabled(m.busy)
-        if m.selected == "JPG" {
-          HStack {
-            Text("JPEG 품질")
-            Slider(value: $m.quality, in: 10...100, step: 1)
-            Text("\(Int(m.quality))%")
-          }
-        }
-      }
-      Divider()
-      HStack {
-        if m.busy { ProgressView().controlSize(.small) }
-        Text(m.status).font(.callout).lineLimit(3).help(m.status)
-        Spacer()
-        if !m.outputs.isEmpty {
-          Button("Finder에서 보기") { NSWorkspace.shared.activateFileViewerSelecting(m.outputs) }
-        } else if !m.choices.isEmpty {
-          Text("↑↓  선택   ↵  실행").foregroundStyle(.secondary)
-        }
-      }
-    }.padding(20).frame(width: 540, height: 478).background(.regularMaterial)
-      .onAppear { focus = true }
-      .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) {
-        _ in focus = true
-      }
+struct Wheel {
+  static let radius = 218.0
+  static let hub = 100.0
+  static func hit(_ offset: CGPoint, count: Int) -> Int? {
+    let distance = hypot(offset.x, offset.y)
+    guard count > 0, distance > hub, distance <= radius else { return nil }
+    let turns = atan2(offset.x, -offset.y) / (2 * .pi)
+    return Int(floor((turns + 1) * Double(count) + 0.5)) % count
+  }
+  static func origin(_ point: CGPoint, in frame: CGRect) -> CGPoint {
+    CGPoint(
+      x: min(max(frame.minX, point.x - 230), frame.maxX - 460),
+      y: min(max(frame.minY, point.y - 230), frame.maxY - 460))
   }
 }
 
-final class App: NSObject, NSApplicationDelegate {
+struct Slice: Shape {
+  let i: Int
+  let count: Int
+  func path(in rect: CGRect) -> Path {
+    let center = CGPoint(x: rect.midX, y: rect.midY)
+    let step = 360.0 / Double(count)
+    let angle = Double(i) * step - 90
+    let a = Angle.degrees(angle - step / 2 + 0.5)
+    let b = Angle.degrees(angle + step / 2 - 0.5)
+    var p = Path()
+    p.addArc(center: center, radius: Wheel.radius, startAngle: a, endAngle: b, clockwise: false)
+    p.addArc(center: center, radius: Wheel.hub, startAngle: b, endAngle: a, clockwise: true)
+    p.closeSubpath()
+    return p
+  }
+}
+
+struct Palette: View {
+  @ObservedObject var m: Model
+  @State private var settings = false
+  func label(_ action: String) -> (String, String) {
+    switch action {
+    case merge: return ("square.stack", "PDF 병합")
+    case split: return ("scissors", "페이지 분할")
+    case album: return ("photo.stack", "PDF로 묶기")
+    case "PNG", "TIFF", "JPG": return ("photo", action)
+    case "PDF": return ("doc.richtext", action)
+    case let a where movies.contains(a): return ("film", a)
+    case let a where sounds.contains(a): return ("waveform", a)
+    default: return ("doc.text", action)
+    }
+  }
+  var options: some View {
+    VStack(spacing: 12) {
+      Text("변환 설정").font(.headline)
+      TextField("작업 검색", text: $m.query)
+      if m.choices.contains("JPG") {
+        HStack {
+          Text("JPG 품질")
+          Slider(value: $m.quality, in: 10...100, step: 1)
+          Text("\(Int(m.quality))%")
+        }
+      }
+      if m.files.count > 1 {
+        Text("병합 순서").font(.headline)
+        ScrollView {
+          ForEach(m.files.indices, id: \.self) { i in
+            HStack {
+              Text("\(i+1)").foregroundStyle(.secondary)
+              Text(m.files[i].lastPathComponent).lineLimit(1).truncationMode(.middle)
+              Spacer()
+              Button {
+                m.files.swapAt(i, i - 1)
+              } label: {
+                Image(systemName: "arrow.up")
+              }.disabled(i == 0)
+            }
+          }
+        }.frame(height: min(200, CGFloat(m.files.count) * 32))
+      }
+      Button("완료") { settings = false }.keyboardShortcut(.defaultAction)
+    }.padding(18).frame(width: 300)
+  }
+  func icon(_ file: URL) -> Image {
+    let icon = NSWorkspace.shared.icon(forFile: file.path)
+    icon.size = NSSize(width: 64, height: 64)
+    return Image(nsImage: icon)
+  }
+  var hub: some View {
+    VStack(spacing: 5) {
+      if m.busy {
+        ProgressView()
+        Text(m.status).font(.callout)
+      } else {
+        Button {
+          m.browse()
+        } label: {
+          VStack(spacing: 4) {
+            if let first = m.files.first {
+              icon(first).resizable().frame(width: 42, height: 42)
+              Text(first.lastPathComponent).lineLimit(1).truncationMode(.middle).font(.headline)
+              Text(m.files.count > 1 ? "총 \(m.files.count)개 · 다시 선택" : "파일 변경").font(.caption)
+                .foregroundStyle(.secondary)
+            } else {
+              Image(systemName: "folder.badge.plus").font(.largeTitle).foregroundStyle(.indigo)
+              Text("파일 선택").font(.title3.bold())
+              Text(m.shortcut).font(.caption)
+            }
+          }.frame(width: 150).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        if m.choices.isEmpty || m.failed {
+          Text(m.status).font(.caption).lineLimit(3).help(m.status)
+        } else if m.filtered.isEmpty {
+          Button("검색 초기화") { m.query = "" }
+        }
+        HStack(spacing: 16) {
+          if !m.choices.isEmpty {
+            Button {
+              settings = true
+            } label: {
+              Image(systemName: "slider.horizontal.3")
+            }.help("검색 · JPG 품질 · 병합 순서").popover(isPresented: $settings) { options }
+          }
+          if !m.outputs.isEmpty {
+            Button {
+              NSWorkspace.shared.activateFileViewerSelecting(m.outputs)
+            } label: {
+              Image(systemName: "folder")
+            }.help(m.status)
+          }
+          Button {
+            controller.dismiss()
+          } label: {
+            Image(systemName: "xmark")
+          }.help("닫기")
+        }.buttonStyle(.plain).padding(.top, 3)
+      }
+    }.multilineTextAlignment(.center).frame(width: 154).frame(width: 190, height: 190)
+      .glassEffect(.regular, in: Circle())
+  }
+  var body: some View {
+    let items = m.filtered
+    ZStack {
+      if !items.isEmpty {
+        ZStack {
+          ForEach(Array(items.enumerated()), id: \.element) { i, action in
+            let wedge = Slice(i: i, count: items.count)
+            let active = m.hover == i
+            let angle = 2 * Double.pi * Double(i) / Double(items.count)
+            let info = label(action)
+            Button {
+              m.start(action)
+            } label: {
+              ZStack {
+                wedge.fill(active ? Color.indigo.opacity(0.87) : Color.white.opacity(0.06))
+                wedge.stroke(.white.opacity(0.35), lineWidth: 1)
+                VStack(spacing: 6) {
+                  Image(systemName: info.0).font(.system(size: 22, weight: .medium))
+                  Text(info.1).font(.system(size: 14, weight: .semibold))
+                }.foregroundStyle(active ? Color.white : .primary).offset(
+                  x: 157 * sin(angle), y: -157 * cos(angle))
+              }.contentShape(wedge)
+            }.buttonStyle(.plain).scaleEffect(active ? 1.025 : 1).animation(
+              .easeOut(duration: 0.12), value: active)
+          }
+        }.frame(width: 436, height: 436).glassEffect(.regular, in: Circle())
+          .disabled(m.busy).opacity(m.busy ? 0.45 : 1)
+          .transition(.scale(scale: 0.45).combined(with: .opacity))
+      }
+      hub
+    }.frame(width: 460, height: 460).animation(.spring(duration: 0.25), value: items.isEmpty)
+  }
+}
+
+final class WheelWindow: NSWindow {
+  override var canBecomeKey: Bool { true }
+}
+
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
+  var pressed: CGPoint?
+  var clicked: Int?
+  func dismiss() {
+    pressed = nil
+    clicked = nil
+    window.orderOut(nil)
+  }
+  func windowDidResignKey(_ notification: Notification) {
+    pressed = nil
+    if !NSApp.isActive { dismiss() }
+  }
+  func applicationDidResignActive(_ notification: Notification) { dismiss() }
+  func release(at point: CGPoint) {
+    defer { pressed = nil }
+    guard let start = pressed, window.isKeyWindow, !m.busy,
+      hypot(point.x - start.x, point.y - start.y) > 16,
+      let i = Wheel.hit(
+        CGPoint(x: point.x - window.frame.midX, y: window.frame.midY - point.y),
+        count: m.filtered.count)
+    else { return }
+    m.start(m.filtered[i])
+  }
   let m = Model()
   var window: NSWindow!
   let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -175,14 +280,15 @@ final class App: NSObject, NSApplicationDelegate {
   ]
   var keyItems = [NSMenuItem]()
   func applicationDidFinishLaunching(_ notification: Notification) {
-    window = NSWindow(
-      contentRect: NSRect(x: 0, y: 0, width: 540, height: 478),
-      styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
-    window.titlebarAppearsTransparent = true
-    window.titleVisibility = .hidden
-    window.standardWindowButton(.closeButton)?.isHidden = true
+    window = WheelWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 460, height: 460), styleMask: .borderless,
+      backing: .buffered, defer: false)
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    window.hasShadow = false
+    window.delegate = self
+    window.acceptsMouseMovedEvents = true
     window.isReleasedWhenClosed = false
-    window.isMovableByWindowBackground = true
     window.level = .floating
     window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
     window.contentView = NSHostingView(rootView: Palette(m: m))
@@ -207,32 +313,89 @@ final class App: NSObject, NSApplicationDelegate {
     item.menu = menu
     InstallEventHandler(
       GetApplicationEventTarget(),
-      { _, _, _ in
-        DispatchQueue.main.async { controller.finder() }
+      { _, event, _ in
+        let down = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+        let point = NSEvent.mouseLocation
+        DispatchQueue.main.async {
+          if down {
+            guard controller.pressed == nil, NSApp.modalWindow == nil, !controller.m.busy else {
+              return
+            }
+            controller.pressed = point
+            controller.finder()
+          } else {
+            controller.release(at: point)
+          }
+        }
         return noErr
-      }, 1,
+      }, 2,
       [
         EventTypeSpec(
-          eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+          eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased)),
+        EventTypeSpec(
+          eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
       ], nil, nil)
     change(keyItems[UserDefaults.standard.integer(forKey: "shortcut")])
+    NSEvent.addLocalMonitorForEvents(matching: [
+      .leftMouseDown, .rightMouseDown, .leftMouseUp, .mouseMoved, .leftMouseDragged,
+    ]) { [self] e in
+      guard e.window === window else { return e }
+      let p = e.locationInWindow
+      let offset = CGPoint(x: p.x - 230, y: 230 - p.y)
+      let hit = Wheel.hit(offset, count: m.filtered.count)
+      switch e.type {
+      case .mouseMoved, .leftMouseDragged:
+        m.hover = hit
+        if let hit { m.index = hit }
+      case .leftMouseUp:
+        if let clicked {
+          self.clicked = nil
+          if clicked == hit { m.start(m.filtered[clicked]) }
+          return nil
+        }
+      default:
+        pressed = nil
+        if hypot(offset.x, offset.y) > (m.filtered.isEmpty ? 95 : Wheel.radius) {
+          dismiss()
+          return nil
+        }
+        if e.type == .leftMouseDown, let hit, !m.busy {
+          clicked = hit
+          return nil
+        }
+      }
+      return e
+    }
     NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [self] e in
       guard e.window === window, NSApp.modalWindow == nil else { return e }
       switch Int(e.keyCode) {
-      case kVK_Escape: window.orderOut(nil)
-      case kVK_UpArrow: m.index = max(0, m.index - 1)
-      case kVK_DownArrow: m.index = max(0, min(m.filtered.count - 1, m.index + 1))
+      case kVK_Escape: dismiss()
+      case kVK_UpArrow:
+        m.index = max(0, m.index - 1)
+        m.hover = m.index
+      case kVK_DownArrow:
+        m.index = max(0, min(m.filtered.count - 1, m.index + 1))
+        m.hover = m.index
       case kVK_Return, kVK_ANSI_KeypadEnter:
         if !e.isARepeat, let selected = m.selected { m.start(selected) }
       default: return e
       }
       return nil
     }
-    show()
     #if SMOKE
-      DispatchQueue.main.async { smoke(self) }
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(runSmoke), name: NSWindow.didBecomeKeyNotification, object: window
+      )
     #endif
+    show()
   }
+  #if SMOKE
+    @objc func runSmoke() {
+      NotificationCenter.default.removeObserver(
+        self, name: NSWindow.didBecomeKeyNotification, object: window)
+      DispatchQueue.main.async { smoke(self) }
+    }
+  #endif
   @objc func quit() { if !m.busy { NSApp.terminate(nil) } else { show() } }
   @objc func change(_ sender: NSMenuItem) {
     let key = keys[sender.tag]
@@ -254,7 +417,10 @@ final class App: NSObject, NSApplicationDelegate {
     UserDefaults.standard.set(sender.tag, forKey: "shortcut")
   }
   @objc func show() {
-    window.center()
+    let point = pressed ?? NSEvent.mouseLocation
+    if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main {
+      window.setFrameOrigin(Wheel.origin(point, in: screen.visibleFrame))
+    }
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
   }
@@ -286,6 +452,7 @@ final class App: NSObject, NSApplicationDelegate {
           result.atIndex($0)?.stringValue.map { URL(fileURLWithPath: $0) }
         })
     } else {
+      m.failed = false
       m.files = []
       m.choices = []
       m.outputs = []
@@ -298,6 +465,9 @@ final class App: NSObject, NSApplicationDelegate {
   }
 }
 let application = NSApplication.shared
+#if SMOKE
+  application.setActivationPolicy(.accessory)
+#endif
 let controller = App()
 application.delegate = controller
 application.run()

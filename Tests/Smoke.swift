@@ -4,7 +4,7 @@ import SwiftUI
 
 private var observer: AnyCancellable?
 
-func smoke(_ app: App) {
+@MainActor func smoke(_ app: App) {
   do {
     guard app.window.isVisible, app.hotkey != nil else {
       throw Failure("Window or shortcut unavailable")
@@ -17,11 +17,63 @@ func smoke(_ app: App) {
       pdf.insert(PDFPage(), at: 0)
       guard pdf.write(to: file) else { throw Failure("Fixture failed") }
     }
+    for n in 1...6 {
+      for i in 0..<n {
+        let a = Double(i) * 2 * Double.pi / Double(n)
+        guard Wheel.hit(CGPoint(x: 155 * sin(a), y: -155 * cos(a)), count: n) == i else {
+          throw Failure("Sector mapping")
+        }
+      }
+    }
+    guard Wheel.hit(.zero, count: 5) == nil, Wheel.hit(CGPoint(x: 225, y: 0), count: 5) == nil,
+      Wheel.origin(.zero, in: CGRect(x: 0, y: 0, width: 900, height: 800)) == .zero
+    else { throw Failure("Wheel limits") }
     let model = app.m
+    var stage = 0
     model.load(files)
     observer = model.$busy.filter { !$0 }.receive(on: DispatchQueue.main).sink { _ in
       do {
-        if model.query.isEmpty {
+        let center = CGPoint(x: app.window.frame.midX, y: app.window.frame.midY)
+        let top = CGPoint(x: center.x, y: center.y + 157)
+        if stage > 0 {
+          guard let output = model.outputs.first, try openPDF(output).pageCount == 2,
+            !app.window.isVisible
+          else { throw Failure(model.status) }
+          app.show()
+        }
+        stage += 1
+        switch stage {
+        case 1:
+          app.pressed = center
+          app.release(at: center)
+          guard !model.busy else { throw Failure("Accidental release") }
+          app.pressed = center
+          app.release(at: top)
+          guard model.busy else { throw Failure("Release did not merge") }
+        case 2:
+          let move = NSEvent.mouseEvent(
+            with: .mouseMoved, location: CGPoint(x: 230, y: 387), modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: app.window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+          NSApp.sendEvent(move)
+          guard model.hover == 0 else { throw Failure("Hover did not highlight merge") }
+          guard let image = ImageRenderer(content: Palette(m: model).background(Color.gray)).cgImage
+          else { throw Failure("Menu render failed") }
+          let rep = NSBitmapImageRep(cgImage: image)
+          let log = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/FileShift")
+          try fm.createDirectory(at: log, withIntermediateDirectories: true)
+          try rep.representation(using: .png, properties: [:])!.write(
+            to: log.appendingPathComponent("wheel.png"))
+          for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(
+              with: type, location: CGPoint(x: 230, y: 387), modifierFlags: [],
+              timestamp: ProcessInfo.processInfo.systemUptime,
+              windowNumber: app.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+              pressure: 1)!
+            NSApp.sendEvent(event)
+          }
+          guard model.busy else { throw Failure("Click did not merge") }
+        case 3:
           model.query = "병합"
           guard model.filtered == [merge] else { throw Failure(model.status) }
           let event = NSEvent.keyEvent(
@@ -30,12 +82,11 @@ func smoke(_ app: App) {
             charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
           NSApp.sendEvent(event)
           guard model.busy else { throw Failure("Return key did not start conversion") }
-        } else {
-          guard let output = model.outputs.first, try openPDF(output).pageCount == 2 else {
-            throw Failure(model.status)
-          }
+        default:
           try fm.removeItem(at: dir)
-          print("PASS window, shortcut registration, search, Return, PDF merge")
+          print(
+            "PASS wheel hit testing, release, click, auto-dismiss, window, shortcut registration, search, Return, PDF merge"
+          )
           exit(0)
         }
       } catch {
