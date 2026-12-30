@@ -5,9 +5,11 @@ final class Model: ObservableObject {
   var handle = CGRect.zero
   @Published var files = [URL]()
   @Published var choices = [String]()
+  @Published var page = 0
   @Published var query = "" {
     didSet {
       index = 0
+      page = 0
       hover = nil
     }
   }
@@ -19,9 +21,15 @@ final class Model: ObservableObject {
   @Published var quality = 85.0
   @Published var shortcut = ""
   @Published var outputs = [URL]()
-  var filtered: [String] {
+  var matches: [String] {
     choices.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
   }
+  var filtered: [String] {
+    let all = matches
+    guard all.count > 11 else { return all }
+    return Array(all.dropFirst(page * 9).prefix(9)) + ["다음"]
+  }
+  var pageCount: Int { matches.count > 11 ? (matches.count + 8) / 9 : 1 }
   var selected: String? { filtered.indices.contains(index) ? filtered[index] : nil }
 
   func load(_ urls: [URL]) {
@@ -45,7 +53,41 @@ final class Model: ObservableObject {
     }
   }
   func start(_ action: String) {
-    guard !busy, choices.contains(action) else { return }
+    guard !busy else { return }
+    if action == "다음" {
+      page = (page + 1) % pageCount
+      index = 0
+      hover = nil
+      return
+    }
+    guard choices.contains(action) else { return }
+    let prompts = [
+      "쪽 선택": "남길 페이지를 원하는 순서로 입력하세요. 예) 3,1-2", "쪽 삭제": "삭제할 페이지 번호 또는 범위 예) 1,3-5",
+      "암호 설정": "PDF를 열 때 사용할 암호 (UTF-8 최대 40바이트)", "워터마크": "페이지 중앙에 표시할 문구", "크기 조절": "가로 길이 (픽셀)",
+      "영상 자르기": "시작 초-종료 초 예) 5-15", "음원 자르기": "시작 초-종료 초 예) 5-15", "번역": "번역할 언어 예) 한국어, English",
+    ]
+    var input = ""
+    if let prompt = prompts[action] {
+      let alert = NSAlert()
+      alert.messageText = action
+      alert.informativeText = prompt
+      let rect = NSRect(x: 0, y: 0, width: 280, height: 26)
+      let field: NSTextField =
+        action == "암호 설정" ? NSSecureTextField(frame: rect) : NSTextField(frame: rect)
+      alert.accessoryView = field
+      alert.window.level = .floating
+      alert.window.initialFirstResponder = field
+      alert.addButton(withTitle: "실행")
+      alert.addButton(withTitle: "취소")
+      guard alert.runModal() == .alertFirstButtonReturn else { return }
+      input = field.stringValue
+      guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        failed = true
+        status = "값을 입력하세요."
+        return
+      }
+    }
+    let parameter = input
     let urls = files
     let value = Int(quality)
     busy = true
@@ -53,7 +95,7 @@ final class Model: ObservableObject {
     outputs = []
     status = "변환 중 · " + action
     DispatchQueue.global(qos: .userInitiated).async {
-      let result = Result { try convert(urls, action, quality: value) }
+      let result = Result { try convert(urls, action, quality: value, value: parameter) }
       DispatchQueue.main.async {
         self.busy = false
         do {
@@ -112,6 +154,12 @@ struct Palette: View {
   @State private var settings = false
   func label(_ action: String) -> (String, String) {
     switch action {
+    case "다음": return ("arrow.right.circle.fill", "다음 \(m.page+1)/\(m.pageCount)")
+    case "요약", "번역": return ("sparkles", action)
+    case "검색 PDF", "OCR": return ("text.viewfinder", action)
+    case "쪽 선택", "쪽 삭제": return ("doc.on.doc", action)
+    case "받아쓰기", "SRT": return ("captions.bubble", action)
+    case "암호 설정": return ("lock", action)
     case merge: return ("square.stack", "PDF 병합")
     case split: return ("scissors", "페이지 분할")
     case album: return ("photo.stack", "PDF로 묶기")
@@ -428,7 +476,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
       case .leftMouseUp:
         if let clicked {
           self.clicked = nil
-          if clicked == hit { m.start(m.filtered[clicked]) }
+          if clicked == hit, m.filtered.indices.contains(clicked) { m.start(m.filtered[clicked]) }
           return nil
         }
       default:

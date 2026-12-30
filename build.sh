@@ -10,11 +10,14 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSUIElement</key><true/>
-<key>NSAppleEventsUsageDescription</key><string>선택한 파일의 경로를 Finder에서 가져옵니다.</string>
+<key>NSAppleEventsUsageDescription</key><string>Finder에서 선택한 파일을 읽고 Pages, Numbers, Keynote에서 로컬 사본을 내보냅니다.</string>
 </dict></plist>
 PLIST
 mkdir -p "$app/Contents/Resources"
 cp hangul.py "$app/Contents/Resources/"
+cp offline.py "$app/Contents/Resources/"
+swiftc OCR.swift -o "$app/Contents/Resources/ocr"
+codesign --force --sign - "$app/Contents/Resources/ocr"
 swiftc Engine.swift main.swift -o "$app/Contents/MacOS/FileShift"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

@@ -29,6 +29,9 @@ func run(_ path: String, _ args: [String], input: Data? = nil) throws -> Data {
   let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
   task.waitUntilExit()
   guard task.terminationStatus == 0 else {
+    if path == "/usr/bin/sandbox-exec", !bytes.isEmpty {
+      throw Failure(String(decoding: bytes.prefix(800), as: UTF8.self))
+    }
     throw Failure("처리 실패 · \(task.executableURL!.lastPathComponent) (\(task.terminationStatus))")
   }
   return bytes
@@ -163,27 +166,130 @@ func plainDocument(_ text: String) -> NSAttributedString {
     attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.black])
 }
 
+let support = fm.homeDirectoryForCurrentUser.appendingPathComponent(
+  "Library/Application Support/FileShift")
+let officeReady = [support.path, "/Applications"].contains {
+  fm.isExecutableFile(atPath: $0 + "/LibreOffice.app/Contents/MacOS/soffice")
+}
+let officeInputs = [
+  "ppt", "pptx", "odp", "key", "numbers", "pages", "xlsx", "xls", "ods", "csv", "epub",
+]
+let mediaInputs = [
+  "mp4", "mov", "mkv", "webm", "avi", "m4v", "mp3", "wav", "flac", "aac", "m4a", "ogg", "aiff",
+  "opus",
+]
+let photoInputs = ["svg", "cr2", "arw", "dng", "nef", "raf", "rw2", "webp", "avif", "heic"]
+let photoTools = [
+  "WEBP", "HEIC", "AVIF", "GIF", "BMP", "크기 조절", "사진 압축", "정보 삭제", "OCR", "배경 제거", "AI 확대",
+]
+let pdfTools = [
+  "서식 Word", "쪽 선택", "쪽 삭제", "쪽 번호", "워터마크", "암호 설정", "PDF 압축", "그림 추출", "표 추출", "OCR", "검색 PDF",
+]
+let videoTools = ["GIF", "WEBM", "AVI", "MKV", "영상 압축", "영상 자르기", "1080p", "720p"]
+let audioTools = ["OPUS", "OGG", "AAC", "음원 자르기"]
+let languageTools =
+  fm.fileExists(
+    atPath: fm.homeDirectoryForCurrentUser.path
+      + "/.ollama/models/manifests/registry.ollama.ai/library/qwen3/4b") ? ["요약", "번역"] : []
+let speechTools = fm.fileExists(atPath: support.path + "/models/base.bin") ? ["받아쓰기", "SRT"] : []
+
+func officeActions(_ ext: String) -> [String] {
+  switch ext {
+  case "epub": return ["DOCX", "MD", "HTML", "TXT"]
+  case "pages": return ["DOCX", "PDF"]
+  case "key": return ["PPTX", "PDF", "PNG"]
+  case "numbers": return ["XLSX", "PDF"]
+  case "ppt", "pptx", "odp": return officeReady ? ["PDF", "PNG", "PPTX", "ODP"] : []
+  case "xls", "ods", "xlsx", "csv":
+    return officeReady
+      ? ["XLSX", "CSV", "PDF", "ODS"] : (["xlsx", "csv"].contains(ext) ? ["CSV", "XLSX"] : [])
+  default: return []
+  }
+}
+
+func appleExport(_ src: URL, _ action: String, _ dir: URL) throws {
+  let formats = [
+    "pages": ("Pages", "Microsoft Word"), "numbers": ("Numbers", "Microsoft Excel"),
+    "key": ("Keynote", "Microsoft PowerPoint"),
+  ]
+  guard let (app, fmt) = formats[src.pathExtension.lowercased()] else {
+    throw Failure("지원하지 않는 형식")
+  }
+  let asPDF = ["PDF", "PNG"].contains(action)
+  let target = dir.appendingPathComponent(asPDF ? "slides.pdf" : "export." + action.lowercased())
+  let script = """
+    on run argv
+      set src to POSIX file (item 1 of argv)
+      set dst to POSIX file (item 2 of argv)
+      tell application "\(app)"
+        set d to open src
+        export d to dst as \(asPDF ? "PDF" : fmt)
+        close d saving no
+      end tell
+    end run
+    """
+  let temp = dir.appendingPathComponent("input." + src.pathExtension)
+  try fm.copyItem(at: src, to: temp)
+  try run("/usr/bin/osascript", ["-e", script, temp.path, target.path])
+  try fm.removeItem(at: temp)
+}
+
+func localJob(
+  _ files: [URL], _ action: String, _ value: String, _ kind: String, _ text: String = ""
+) throws -> [URL] {
+  let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try fm.createDirectory(
+    at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  do {
+    if kind == "apple" { try appleExport(files[0], action, folder) }
+    if kind != "apple" || action == "PNG" {
+      let script = hangulScript.deletingLastPathComponent().appendingPathComponent("offline.py")
+      let request: [String: Any] = [
+        "files": files.map(\.path), "dest": folder.path, "kind": kind == "apple" ? "slides" : kind,
+        "value": value, "action": action, "text": text,
+      ]
+      try run(
+        "/usr/bin/sandbox-exec",
+        [
+          "-p", "(version 1)(allow default)(deny network-outbound (remote ip))", hangulPython, "-I",
+          script.path,
+        ], input: JSONSerialization.data(withJSONObject: request))
+    }
+    let outputs = try fm.contentsOfDirectory(
+      at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles
+    ).sorted {
+      $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+    }
+    guard !outputs.isEmpty else { throw Failure("결과 파일이 없습니다.") }
+    return outputs
+  } catch {
+    try fm.removeItem(at: folder)
+    throw error
+  }
+}
+
 func actions(_ files: [URL]) throws -> [String] {
   var common: [String]?
   for file in files {
     let ext = file.pathExtension.lowercased()
-    let options: [String]
-    if ext == "pdf" {
+    var options: [String]
+    if officeInputs.contains(ext) {
+      options = officeActions(ext)
+    } else if ext == "pdf" {
       options =
         (files.count > 1 ? [merge] : []) + [split, "PNG", "JPG"]
-        + exports.filter { !["MD", "DOC"].contains($0) }
+        + exports.filter { !["MD", "DOC"].contains($0) } + pdfTools + languageTools
     } else if documents[ext] != nil || ext == "hwpx" || (ext == "hwp" && hasHangul) {
-      options = ["PDF"] + exports
+      options =
+        ["PDF"] + exports + languageTools
+        + (["docx", "md", "odt", "txt"].contains(ext) ? ["EPUB"] : [])
+    } else if photoInputs.contains(ext) {
+      options = pictures + photoTools + ["PDF"]
     } else if let type = UTType(filenameExtension: ext), type.conforms(to: .image),
       CGImageSourceCreateWithURL(file as CFURL, nil) != nil
     {
-      options = (files.count > 1 ? [album] : []) + pictures + ["PDF"]
-    } else if let ff,
-      [
-        "mp4", "mov", "mkv", "webm", "avi", "m4v", "mp3", "wav", "flac", "aac", "m4a", "ogg",
-        "aiff", "opus",
-      ].contains(ext)
-    {
+      options = (files.count > 1 ? [album] : []) + pictures + ["PDF"] + photoTools
+    } else if let ff, mediaInputs.contains(ext) {
       let data = try run(
         ff + "ffprobe",
         [
@@ -191,8 +297,11 @@ func actions(_ files: [URL]) throws -> [String] {
           "stream=codec_type:stream_disposition=attached_pic", "-of", "csv=p=0", file.path,
         ])
       let streams = String(decoding: data, as: UTF8.self)
-      options =
-        (streams.contains("video,0") ? movies : []) + (streams.contains("audio") ? sounds : [])
+      let video = streams.contains("video,0")
+      let audio = streams.contains("audio")
+      options = video ? movies + videoTools : []
+      if video && files.count > 1 { options.append("이어 붙이기") }
+      if audio { options += sounds + audioTools + speechTools }
     } else {
       return []
     }
@@ -209,7 +318,9 @@ func openPDF(_ url: URL) throws -> PDFDocument {
   return pdf
 }
 
-func convert(_ files: [URL], _ action: String, quality: Int = 85) throws -> [URL] {
+func convert(_ files: [URL], _ action: String, quality: Int = 85, value: String = "") throws
+  -> [URL]
+{
   var results = [URL]()
   func save(_ file: URL, _ suffix: String, _ ext: String, _ data: Data?) throws {
     guard let data, !data.isEmpty else { throw Failure("출력 데이터가 없습니다.") }
@@ -234,17 +345,51 @@ func convert(_ files: [URL], _ action: String, quality: Int = 85) throws -> [URL
       rep.representation(using: kind, properties: [.compressionFactor: Double(quality) / 100]))
   }
   let joined = PDFDocument()
-  for file in files {
+  for file in (action == "이어 붙이기" ? Array(files.prefix(1)) : files) {
     try autoreleasepool {
       let ext = file.pathExtension.lowercased()
+      func perform(_ kind: String, _ text: String = "") throws {
+        let outputs = try localJob(action == "이어 붙이기" ? files : [file], action, value, kind, text)
+        let result = Result {
+          for (i, url) in outputs.enumerated() {
+            let tag =
+              action == action.uppercased() && action.allSatisfy({ $0.isASCII }) ? "" : "-" + action
+            try save(
+              file, tag + (outputs.count > 1 ? "-\(i+1)" : ""), url.pathExtension,
+              Data(contentsOf: url, options: .alwaysMapped))
+          }
+        }
+        try fm.removeItem(at: outputs[0].deletingLastPathComponent())
+        try result.get()
+      }
+      if ["pages", "key", "numbers"].contains(ext) { return try perform("apple") }
+      if officeInputs.contains(ext) || action == "EPUB" || (ext == "md" && action == "DOCX")
+        || (ext == "docx" && action == "MD")
+        || (officeReady && action == "PDF" && ["doc", "docx", "odt", "rtf"].contains(ext))
+      {
+        return try perform("office")
+      }
+      if ext == "pdf" && pdfTools.contains(action) {
+        let pdf = try openPDF(file)
+        guard pdf.allowsCopying else { throw Failure("복사가 제한된 문서입니다.") }
+        return try perform("pdf")
+      }
+      if speechTools.contains(action) { return try perform("speech") }
+      if mediaInputs.contains(ext)
+        && (videoTools.contains(action) || audioTools.contains(action) || action == "이어 붙이기")
+      {
+        return try perform("media")
+      }
+      if photoTools.contains(action) || photoInputs.contains(ext) { return try perform("photo") }
       if ext == "pdf" {
         let pdf = try openPDF(file)
-        if exports.contains(action) {
+        if exports.contains(action) || languageTools.contains(action) {
           guard pdf.allowsCopying, let text = pdf.string,
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           else {
-            throw Failure("추출할 수 있는 텍스트가 없습니다. 스캔본은 OCR이 필요합니다.")
+            throw Failure("추출할 수 있는 텍스트가 없습니다. 스캔본은 OCR을 선택하세요.")
           }
+          if languageTools.contains(action) { return try perform("ai", text) }
           try save(file, "", action, exportDocument(plainDocument(text), action))
           return
         }
@@ -270,11 +415,13 @@ func convert(_ files: [URL], _ action: String, quality: Int = 85) throws -> [URL
         } else {
           let text =
             try ext == "hwp" ? BodyText().read(data: hangul(file, "HWPX")) : BodyText().read(file)
+          if languageTools.contains(action) { return try perform("ai", text) }
           try save(file, "", action, exportDocument(plainDocument(text), action))
         }
       } else if let type = documents[ext] {
         let text = try NSAttributedString(
           url: file, options: [.documentType: type], documentAttributes: nil)
+        if languageTools.contains(action) { return try perform("ai", text.string) }
         try save(file, "", action, exportDocument(text, action))
       } else if let ff, (movies + sounds).contains(action) {
         let tmp = fm.temporaryDirectory.appendingPathComponent(

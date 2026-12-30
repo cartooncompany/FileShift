@@ -46,7 +46,8 @@ func test() throws {
     ["-c", "cd \"$1\" && /usr/bin/zip -q 한글.hwpx Contents/section0.xml", "zip", dir.path])
   try check(String(contentsOf: convert([hwpx], "TXT")[0], encoding: .utf8) == "안녕\n", "HWPX")
   try check(
-    Set(try actions([hwpx, pdfs[0]])) == ["TXT", "DOCX", "HTML", "ODT", "RTF", "HWP"],
+    Set(try actions([hwpx, pdfs[0]]))
+      == Set(["TXT", "DOCX", "HTML", "ODT", "RTF", "HWP"] + languageTools),
     "intersection")
   try check(hasHangul, "Korean document runtime")
   let korean = try convert([txt], "HWPX")
@@ -84,6 +85,22 @@ func test() throws {
   let mp3 = try convert([video], "MP3")
   try check(actions(mp3).contains("WAV") && !actions(mp3).contains("MOV"), "audio extraction")
   try check(actions(convert([video], "MP4")).contains("MOV"), "transcode")
+  let chosen = try convert(combined, "쪽 선택", value: "2,1")
+  try check(
+    openPDF(chosen[0]).page(at: 0)?.bounds(for: .mediaBox).width == 200, "custom page order")
+  try check(openPDF(convert(combined, "쪽 삭제", value: "2")[0]).pageCount == 1, "page deletion")
+  let locked = try convert(combined, "암호 설정", value: "test-1234")
+  try check(PDFDocument(url: locked[0])?.isLocked == true, "password protection")
+  let sheet = path("sample.csv")
+  try Data("city,count\n서울,3".utf8).write(to: sheet)
+  let xlsx = try convert([sheet], "XLSX")
+  try check(
+    String(contentsOf: convert(xlsx, "CSV")[0], encoding: .utf8).contains("서울"),
+    "Excel CSV round trip")
+  try check(openPDF(convert(word, "PDF")[0]).pageCount == 1, "Word layout PDF")
+  try check(actions([video, video]).contains("이어 붙이기"), "multiple video actions")
+  let resized = try convert([png[0]], "크기 조절", value: "240")
+  try check(NSImage(contentsOf: resized[0])?.size.width == 240, "image resize")
   try fm.removeItem(at: dir)
 }
 do { try test() } catch {

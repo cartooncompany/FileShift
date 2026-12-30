@@ -22,8 +22,9 @@ git diff --check
 sh test.sh
 sh build.sh
 sh smoke.sh
+sh test-offline.sh
 ```
 
 위 Git 명령은 변경 범위와 공백 오류만 확인한다. 빌드나 테스트 환경을 도입하는 작업에서 실제 빌드 및 테스트 명령을 이 절에 추가하고 그 작업부터 실행한다. 앱 실행이 필요한 변경은 관련 사용 흐름도 직접 확인한다.
 
-한글 변환 테스트 전 최초 한 번 uv로 `sh setup-docs.sh`를 실행한다. 미디어 테스트에는 FFmpeg와 ffprobe가 필요하다. 앱 실행 테스트는 로그인된 macOS 데스크톱에서 FileShift를 종료한 상태로 실행한다. 기존 앱이 같은 단축키를 사용 중이면 등록을 검증할 수 없다.
+최초 한 번 uv로 `sh setup-offline.sh`를 실행한다. 전체 테스트에는 README의 LibreOffice, qwen3:4b, macOS Samantha 음성도 필요하다. 미디어 테스트에는 FFmpeg와 ffprobe가 필요하다. 앱 실행 테스트는 로그인된 macOS 데스크톱에서 FileShift를 종료한 상태로 실행한다. 기존 앱이 같은 단축키를 사용 중이면 등록을 검증할 수 없다.

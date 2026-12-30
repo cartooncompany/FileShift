@@ -66,6 +66,18 @@ private var observer: AnyCancellable?
         stage += 1
         switch stage {
         case 1:
+          guard model.pageCount > 1 else { throw Failure("Expected multiple pages") }
+          var seen = Set<String>()
+          for _ in 0..<model.pageCount {
+            guard model.filtered.count <= 11 else { throw Failure("Crowded wheel") }
+            seen.formUnion(model.filtered.dropLast())
+            model.start("다음")
+          }
+          guard model.page == 0, seen == Set(model.choices) else { throw Failure("Hidden actions") }
+          model.query = "워터마크"
+          guard model.filtered == ["워터마크"] else { throw Failure("Cross-page search") }
+          model.query = ""
+          print("PASS wheel pages and cross-page search")
           app.pressed = center
           app.release(at: center)
           guard !model.busy else { throw Failure("Accidental release") }
