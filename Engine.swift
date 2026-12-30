@@ -13,13 +13,19 @@ let ff = ["/opt/homebrew/bin/", "/usr/local/bin/"].first {
 }
 
 @discardableResult
-func run(_ path: String, _ args: [String]) throws -> Data {
+func run(_ path: String, _ args: [String], input: Data? = nil) throws -> Data {
   let task = Process()
   let pipe = Pipe()
   task.executableURL = URL(fileURLWithPath: path)
   task.arguments = args
   task.standardOutput = pipe
+  let stdin = Pipe()
+  if input != nil { task.standardInput = stdin }
   try task.run()
+  if let input {
+    try stdin.fileHandleForWriting.write(contentsOf: input)
+    try stdin.fileHandleForWriting.close()
+  }
   let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
   task.waitUntilExit()
   guard task.terminationStatus == 0 else {
@@ -48,6 +54,13 @@ final class BodyText: NSObject, XMLParserDelegate {
     if name == "t" { inside = false }
     if name == "p" { output += "\n" }
   }
+  func read(data: Data) throws -> String {
+    let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".hwpx")
+    try data.write(to: tmp, options: .withoutOverwriting)
+    let result = Result { try read(tmp) }
+    try fm.removeItem(at: tmp)
+    return try result.get()
+  }
   func read(_ file: URL) throws -> String {
     let list = try run("/usr/bin/unzip", ["-Z1", file.path])
     let sections = String(decoding: list, as: UTF8.self).components(separatedBy: "\n")
@@ -73,8 +86,82 @@ let pictures = ["PNG", "JPG", "TIFF"]
 let sounds = ["MP3", "WAV", "FLAC", "M4A"]
 let movies = ["MP4", "MOV"]
 let documents: [String: NSAttributedString.DocumentType] = [
-  "docx": .officeOpenXML, "rtf": .rtf, "txt": .plain, "md": .plain, "odt": .openDocument,
+  "doc": .docFormat, "docx": .officeOpenXML, "rtf": .rtf, "txt": .plain, "md": .plain,
+  "odt": .openDocument,
 ]
+
+let hangulPython = fm.homeDirectoryForCurrentUser.appendingPathComponent(
+  "Library/Application Support/FileShift/documents/bin/python"
+).path
+let hangulScript =
+  Bundle.main.url(forResource: "hangul", withExtension: "py")
+  ?? URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("hangul.py")
+let hasHangul =
+  fm.isExecutableFile(atPath: hangulPython) && fm.isReadableFile(atPath: hangulScript.path)
+let hangulFormats = hasHangul ? ["HWPX", "HWP"] : []
+let exports = ["DOCX", "TXT", "RTF", "ODT", "HTML", "MD", "DOC"] + hangulFormats
+
+func hangul(_ file: URL?, _ format: String, text: String? = nil) throws -> Data {
+  let data = try run(
+    hangulPython, ["-I", hangulScript.path, file?.path ?? "-", format.lowercased()],
+    input: text.map { Data($0.utf8) })
+  guard !data.isEmpty else { throw Failure("한글 문서 변환 실패") }
+  return data
+}
+
+func renderPDF(_ text: NSAttributedString) throws -> Data {
+  let data = NSMutableData()
+  var box = CGRect(x: 0, y: 0, width: 595, height: 842)
+  guard let consumer = CGDataConsumer(data: data),
+    let context = CGContext(consumer: consumer, mediaBox: &box, nil)
+  else { throw Failure("PDF 생성 실패") }
+  let layout = CTFramesetterCreateWithAttributedString(text)
+  let path = CGPath(rect: box.insetBy(dx: 48, dy: 48), transform: nil)
+  var start = 0
+  while start < text.length {
+    let frame = CTFramesetterCreateFrame(layout, CFRange(location: start, length: 0), path, nil)
+    let count = CTFrameGetVisibleStringRange(frame).length
+    guard count > 0 else { throw Failure("페이지에 담을 수 없는 문단이 있습니다.") }
+    context.beginPDFPage(nil)
+    CTFrameDraw(frame, context)
+    context.endPDFPage()
+    start += count
+  }
+  context.closePDF()
+  return data as Data
+}
+
+func exportDocument(_ text: NSAttributedString, _ action: String) throws -> Data {
+  guard text.length > 0 else { throw Failure("문서에 본문이 없습니다.") }
+  switch action {
+  case "PDF": return try renderPDF(text)
+  case "HWP", "HWPX": return try hangul(nil, action, text: text.string)
+  case "TXT": return Data(text.string.utf8)
+  case "MD":
+    let lines = text.string.components(separatedBy: "\n").map { line in
+      line.replacingOccurrences(
+        of: #"([\\`*_{}\[\]()<>#+.!|~-])"#, with: #"\\$1"#, options: .regularExpression)
+    }
+    return Data(lines.joined(separator: "  \n").utf8)
+  case "HTML":
+    let escaped = text.string.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(
+      of: "<", with: "&lt;"
+    ).replacingOccurrences(of: ">", with: "&gt;")
+    return Data(
+      "<!doctype html><meta charset=\"utf-8\"><title>FileShift</title><pre style=\"white-space:pre-wrap;font:16px/1.6 system-ui\">\(escaped)</pre>"
+        .utf8)
+  default:
+    guard let type = documents[action.lowercased()] else { throw Failure("지원하지 않는 출력 형식") }
+    return try text.data(
+      from: NSRange(location: 0, length: text.length), documentAttributes: [.documentType: type])
+  }
+}
+
+func plainDocument(_ text: String) -> NSAttributedString {
+  NSAttributedString(
+    string: text,
+    attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.black])
+}
 
 func actions(_ files: [URL]) throws -> [String] {
   var common: [String]?
@@ -82,11 +169,11 @@ func actions(_ files: [URL]) throws -> [String] {
     let ext = file.pathExtension.lowercased()
     let options: [String]
     if ext == "pdf" {
-      options = (files.count > 1 ? [merge] : []) + [split, "TXT", "PNG", "JPG"]
-    } else if ext == "hwpx" {
-      options = ["TXT"]
-    } else if documents[ext] != nil {
-      options = ["TXT", "RTF", "DOCX"]
+      options =
+        (files.count > 1 ? [merge] : []) + [split, "PNG", "JPG"]
+        + exports.filter { !["MD", "DOC"].contains($0) }
+    } else if documents[ext] != nil || ext == "hwpx" || (ext == "hwp" && hasHangul) {
+      options = ["PDF"] + exports
     } else if let type = UTType(filenameExtension: ext), type.conforms(to: .image),
       CGImageSourceCreateWithURL(file as CFURL, nil) != nil
     {
@@ -152,13 +239,13 @@ func convert(_ files: [URL], _ action: String, quality: Int = 85) throws -> [URL
       let ext = file.pathExtension.lowercased()
       if ext == "pdf" {
         let pdf = try openPDF(file)
-        if action == "TXT" {
+        if exports.contains(action) {
           guard pdf.allowsCopying, let text = pdf.string,
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           else {
             throw Failure("추출할 수 있는 텍스트가 없습니다. 스캔본은 OCR이 필요합니다.")
           }
-          try save(file, "", action, Data(text.utf8))
+          try save(file, "", action, exportDocument(plainDocument(text), action))
           return
         }
         for i in 0..<pdf.pageCount {
@@ -177,18 +264,18 @@ func convert(_ files: [URL], _ action: String, quality: Int = 85) throws -> [URL
             }
           }
         }
-      } else if ext == "hwpx" {
-        try save(file, "", action, Data(try BodyText().read(file).utf8))
+      } else if ext == "hwpx" || ext == "hwp" {
+        if hangulFormats.contains(action) {
+          try save(file, "", action, hangul(file, action))
+        } else {
+          let text =
+            try ext == "hwp" ? BodyText().read(data: hangul(file, "HWPX")) : BodyText().read(file)
+          try save(file, "", action, exportDocument(plainDocument(text), action))
+        }
       } else if let type = documents[ext] {
         let text = try NSAttributedString(
           url: file, options: [.documentType: type], documentAttributes: nil)
-        let data =
-          action == "TXT"
-          ? Data(text.string.utf8)
-          : try text.data(
-            from: NSRange(location: 0, length: text.length),
-            documentAttributes: [.documentType: documents[action.lowercased()]!])
-        try save(file, "", action, data)
+        try save(file, "", action, exportDocument(text, action))
       } else if let ff, (movies + sounds).contains(action) {
         let tmp = fm.temporaryDirectory.appendingPathComponent(
           UUID().uuidString + "." + action.lowercased())

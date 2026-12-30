@@ -13,6 +13,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>NSAppleEventsUsageDescription</key><string>선택한 파일의 경로를 Finder에서 가져옵니다.</string>
 </dict></plist>
 PLIST
+mkdir -p "$app/Contents/Resources"
+cp hangul.py "$app/Contents/Resources/"
 swiftc Engine.swift main.swift -o "$app/Contents/MacOS/FileShift"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"

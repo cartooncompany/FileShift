@@ -45,7 +45,33 @@ func test() throws {
     "/bin/sh",
     ["-c", "cd \"$1\" && /usr/bin/zip -q 한글.hwpx Contents/section0.xml", "zip", dir.path])
   try check(String(contentsOf: convert([hwpx], "TXT")[0], encoding: .utf8) == "안녕\n", "HWPX")
-  try check(actions([hwpx, pdfs[0]]) == ["TXT"], "intersection")
+  try check(
+    Set(try actions([hwpx, pdfs[0]])) == ["TXT", "DOCX", "HTML", "ODT", "RTF", "HWP"],
+    "intersection")
+  try check(hasHangul, "Korean document runtime")
+  let korean = try convert([txt], "HWPX")
+  let hwp = try convert(korean, "HWP")
+  try check(Data(contentsOf: hwp[0]).starts(with: [0xd0, 0xcf, 0x11, 0xe0]), "HWP 5 container")
+  for format in ["HWPX", "DOC", "DOCX", "ODT", "RTF", "PDF"] {
+    let converted = try convert(hwp, format)
+    let out = try convert(converted, "TXT")[0]
+    try check(String(contentsOf: out, encoding: .utf8).contains("서울"), "HWP → \(format) → TXT")
+  }
+  let long = path("long.txt")
+  try Data((String(repeating: "서울 & <강릉>\n", count: 160) + "여행끝").utf8).write(to: long)
+  let pages = try convert([long], "PDF")
+  let multi = try openPDF(pages[0])
+  try check(multi.pageCount > 1 && multi.string?.contains("여행끝") == true, "PDF pagination")
+  let editable = try convert(pages, "DOCX")
+  try check(
+    String(contentsOf: convert(editable, "TXT")[0], encoding: .utf8).contains("여행끝"), "PDF → Word")
+  try check(
+    String(contentsOf: convert([long], "HTML")[0], encoding: .utf8).contains("&amp; &lt;강릉&gt;"),
+    "HTML escaping")
+  try check(
+    String(contentsOf: convert([long], "MD")[0], encoding: .utf8).contains("\\<강릉\\>"),
+    "Markdown escaping")
+
   guard let ff else { throw Failure("FFmpeg required for media tests") }
   let video = path("clip.mov")
   try run(

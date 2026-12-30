@@ -117,6 +117,11 @@ struct Palette: View {
     case album: return ("photo.stack", "PDF로 묶기")
     case "PNG": return ("square.on.square.dashed", action)
     case "TIFF", "JPG": return ("photo", action)
+    case "HWP", "HWPX": return ("character.book.closed", action)
+    case "DOC", "DOCX": return ("doc.richtext", action)
+    case "HTML": return ("chevron.left.forwardslash.chevron.right", action)
+    case "MD": return ("textformat", action)
+    case "TXT": return ("text.alignleft", action)
     case "PDF": return ("doc.richtext", action)
     case let a where movies.contains(a): return ("film", a)
     case let a where sounds.contains(a): return ("waveform", a)
@@ -267,15 +272,16 @@ struct Palette: View {
             let active = m.hover == i
             let angle = 2 * Double.pi * Double(i) / Double(items.count)
             let info = label(action)
+            let dense = items.count > 8
             Button {
               m.start(action)
             } label: {
               ZStack {
                 sector(wedge, active: active)
-                VStack(spacing: 8) {
-                  Image(systemName: info.0).font(.system(size: 24, weight: .medium))
+                VStack(spacing: dense ? 5 : 8) {
+                  Image(systemName: info.0).font(.system(size: dense ? 20 : 24, weight: .medium))
                     .foregroundStyle(active ? ink : mint)
-                  Text(info.1).font(.system(size: 14, weight: .bold, design: .rounded))
+                  Text(info.1).font(.system(size: dense ? 12 : 14, weight: .bold, design: .rounded))
                 }.foregroundStyle(active ? ink : Color.white).offset(
                   x: 157 * sin(angle), y: -157 * cos(angle))
                 Capsule().fill(active ? ink : mint.opacity(0.45)).frame(

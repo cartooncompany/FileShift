@@ -17,7 +17,7 @@ private var observer: AnyCancellable?
       pdf.insert(PDFPage(), at: 0)
       guard pdf.write(to: file) else { throw Failure("Fixture failed") }
     }
-    for n in 1...6 {
+    for n in 1...11 {
       for i in 0..<n {
         let a = Double(i) * 2 * Double.pi / Double(n)
         guard Wheel.hit(CGPoint(x: 155 * sin(a), y: -155 * cos(a)), count: n) == i else {
@@ -94,8 +94,8 @@ private var observer: AnyCancellable?
             throw Failure("Unexpected wheel bounds")
           }
           let rep = NSBitmapImageRep(cgImage: image)
-          guard let highlight = rep.colorAt(x: 230, y: 52)?.usingColorSpace(.sRGB),
-            let idle = rep.colorAt(x: 230, y: 405)?.usingColorSpace(.sRGB),
+          guard let highlight = rep.colorAt(x: 245, y: 43)?.usingColorSpace(.sRGB),
+            let idle = rep.colorAt(x: 245, y: 417)?.usingColorSpace(.sRGB),
             highlight.greenComponent > idle.greenComponent + 0.3
           else { throw Failure("Missing active sector contrast") }
           let log = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/FileShift")
