@@ -114,7 +114,8 @@ struct Palette: View {
     case merge: return ("square.stack", "PDF 병합")
     case split: return ("scissors", "페이지 분할")
     case album: return ("photo.stack", "PDF로 묶기")
-    case "PNG", "TIFF", "JPG": return ("photo", action)
+    case "PNG": return ("square.on.square.dashed", action)
+    case "TIFF", "JPG": return ("photo", action)
     case "PDF": return ("doc.richtext", action)
     case let a where movies.contains(a): return ("film", a)
     case let a where sounds.contains(a): return ("waveform", a)
@@ -152,10 +153,36 @@ struct Palette: View {
       Button("완료") { settings = false }.keyboardShortcut(.defaultAction)
     }.padding(18).frame(width: 300)
   }
-  func icon(_ file: URL) -> Image {
-    let icon = NSWorkspace.shared.icon(forFile: file.path)
-    icon.size = NSSize(width: 64, height: 64)
-    return Image(nsImage: icon)
+  let mint = Color(red: 0.38, green: 1, blue: 0.87)
+  let ink = Color(red: 0.035, green: 0.07, blue: 0.14)
+  func badge(_ file: URL) -> some View {
+    ZStack {
+      if m.files.count > 1 {
+        RoundedRectangle(cornerRadius: 6).fill(mint.opacity(0.52)).frame(width: 32, height: 40)
+          .rotationEffect(.degrees(-14)).offset(x: -5, y: 1)
+      }
+      Image(systemName: "doc.fill").font(.system(size: 41)).foregroundStyle(.white.gradient)
+      Text(file.pathExtension.uppercased()).font(
+        .system(size: 10, weight: .black, design: .rounded)
+      )
+      .foregroundStyle(.white).padding(.horizontal, 5).padding(.vertical, 2)
+      .background(
+        file.pathExtension.lowercased() == "pdf" ? Color.red : Color.blue,
+        in: RoundedRectangle(cornerRadius: 4)
+      )
+      .offset(y: 6)
+    }.frame(height: 48)
+  }
+  func sector(_ wedge: Slice, active: Bool) -> some View {
+    let colors =
+      active
+      ? [mint, Color(red: 0.18, green: 0.74, blue: 0.96)]
+      : [Color.white.opacity(0.12), Color.white.opacity(0.025)]
+    return wedge.fill(
+      RadialGradient(colors: colors, center: .center, startRadius: 100, endRadius: 218)
+    )
+    .overlay(wedge.stroke(.white.opacity(active ? 0.7 : 0.14), lineWidth: 1))
+    .shadow(color: mint.opacity(active ? 0.35 : 0), radius: 8)
   }
   var hub: some View {
     VStack(spacing: 5) {
@@ -168,12 +195,12 @@ struct Palette: View {
         } label: {
           VStack(spacing: 4) {
             if let first = m.files.first {
-              icon(first).resizable().frame(width: 42, height: 42)
+              badge(first)
               Text(first.lastPathComponent).lineLimit(1).truncationMode(.middle).font(.headline)
               Text(m.files.count > 1 ? "총 \(m.files.count)개 · 다시 선택" : "파일 변경").font(.caption)
                 .foregroundStyle(.secondary)
             } else {
-              Image(systemName: "folder.badge.plus").font(.largeTitle).foregroundStyle(.indigo)
+              Image(systemName: "folder.badge.plus").font(.largeTitle).foregroundStyle(mint)
               Text("파일 선택").font(.title3.bold())
               Text(m.shortcut).font(.caption)
             }
@@ -184,30 +211,44 @@ struct Palette: View {
         } else if m.filtered.isEmpty {
           Button("검색 초기화") { m.query = "" }
         }
-        HStack(spacing: 16) {
+        HStack(spacing: 8) {
           if !m.choices.isEmpty {
             Button {
               settings = true
             } label: {
-              Image(systemName: "slider.horizontal.3")
+              Image(systemName: "slider.horizontal.3").frame(width: 27, height: 27).background(
+                .white.opacity(0.1), in: Circle())
             }.help("검색 · JPG 품질 · 병합 순서").popover(isPresented: $settings) { options }
           }
           if !m.outputs.isEmpty {
             Button {
               NSWorkspace.shared.activateFileViewerSelecting(m.outputs)
             } label: {
-              Image(systemName: "folder")
+              Image(systemName: "folder").frame(width: 27, height: 27).background(
+                .white.opacity(0.1), in: Circle())
             }.help(m.status)
           }
           Button {
             controller.dismiss()
           } label: {
-            Image(systemName: "xmark")
+            Image(systemName: "xmark").frame(width: 27, height: 27).background(
+              .white.opacity(0.1), in: Circle())
           }.help("닫기")
-        }.buttonStyle(.plain).padding(.top, 3)
+        }.buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).padding(.top, 4)
       }
     }.multilineTextAlignment(.center).frame(width: 154).frame(width: 190, height: 190)
-      .glassEffect(.regular, in: Circle())
+      .background(
+        LinearGradient(
+          colors: [Color(red: 0.13, green: 0.21, blue: 0.3), ink], startPoint: .topLeading,
+          endPoint: .bottomTrailing), in: Circle()
+      )
+      .overlay(
+        Circle().stroke(
+          LinearGradient(
+            colors: [mint.opacity(0.65), .white.opacity(0.08)], startPoint: .topLeading,
+            endPoint: .bottomTrailing))
+      )
+      .shadow(color: .black.opacity(0.35), radius: 5, y: 3)
   }
   var body: some View {
     let items = m.filtered
@@ -223,23 +264,30 @@ struct Palette: View {
               m.start(action)
             } label: {
               ZStack {
-                wedge.fill(active ? Color.indigo.opacity(0.87) : Color.white.opacity(0.06))
-                wedge.stroke(.white.opacity(0.35), lineWidth: 1)
-                VStack(spacing: 6) {
-                  Image(systemName: info.0).font(.system(size: 22, weight: .medium))
-                  Text(info.1).font(.system(size: 14, weight: .semibold))
-                }.foregroundStyle(active ? Color.white : .primary).offset(
+                sector(wedge, active: active)
+                VStack(spacing: 8) {
+                  Image(systemName: info.0).font(.system(size: 24, weight: .medium))
+                    .foregroundStyle(active ? ink : mint)
+                  Text(info.1).font(.system(size: 14, weight: .bold, design: .rounded))
+                }.foregroundStyle(active ? ink : Color.white).offset(
                   x: 157 * sin(angle), y: -157 * cos(angle))
+                Capsule().fill(active ? ink : mint.opacity(0.45)).frame(
+                  width: active ? 24 : 5, height: 3
+                )
+                .rotationEffect(.radians(angle)).offset(x: 203 * sin(angle), y: -203 * cos(angle))
               }.contentShape(wedge)
             }.buttonStyle(.plain).scaleEffect(active ? 1.025 : 1).animation(
               .easeOut(duration: 0.12), value: active)
           }
-        }.frame(width: 436, height: 436).glassEffect(.regular, in: Circle())
-          .disabled(m.busy).opacity(m.busy ? 0.45 : 1)
-          .transition(.scale(scale: 0.45).combined(with: .opacity))
+        }.frame(width: 436, height: 436).background(ink.opacity(0.68), in: Circle()).glassEffect(
+          .regular, in: Circle()
+        )
+        .disabled(m.busy).opacity(m.busy ? 0.45 : 1)
+        .transition(.scale(scale: 0.45).combined(with: .opacity))
       }
       hub
-    }.frame(width: 460, height: 460).animation(.spring(duration: 0.25), value: items.isEmpty)
+    }.environment(\.colorScheme, .dark).frame(width: 460, height: 460).animation(
+      .spring(duration: 0.25), value: items.isEmpty)
   }
 }
 

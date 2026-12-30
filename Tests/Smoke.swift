@@ -59,7 +59,14 @@ private var observer: AnyCancellable?
           guard model.hover == 0 else { throw Failure("Hover did not highlight merge") }
           guard let image = ImageRenderer(content: Palette(m: model).background(Color.gray)).cgImage
           else { throw Failure("Menu render failed") }
+          guard image.width == 460, image.height == 460 else {
+            throw Failure("Unexpected wheel bounds")
+          }
           let rep = NSBitmapImageRep(cgImage: image)
+          guard let highlight = rep.colorAt(x: 230, y: 52)?.usingColorSpace(.sRGB),
+            let idle = rep.colorAt(x: 230, y: 405)?.usingColorSpace(.sRGB),
+            highlight.greenComponent > idle.greenComponent + 0.3
+          else { throw Failure("Missing active sector contrast") }
           let log = fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/FileShift")
           try fm.createDirectory(at: log, withIntermediateDirectories: true)
           try rep.representation(using: .png, properties: [:])!.write(
