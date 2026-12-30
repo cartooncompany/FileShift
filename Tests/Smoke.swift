@@ -29,6 +29,28 @@ private var observer: AnyCancellable?
       Wheel.origin(.zero, in: CGRect(x: 0, y: 0, width: 900, height: 800)) == .zero
     else { throw Failure("Wheel limits") }
     let model = app.m
+    let screen = app.window.screen!.visibleFrame
+    app.position(at: CGPoint(x: screen.midX, y: screen.midY))
+    let initial = app.window.frame.origin
+    func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
+      NSApp.sendEvent(
+        NSEvent.mouseEvent(
+          with: type, location: CGPoint(x: x, y: y), modifierFlags: [],
+          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: app.window.windowNumber,
+          context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!)
+    }
+    guard model.handle.contains(CGPoint(x: 230, y: 210)) else {
+      throw Failure("Missing handle: \(model.handle)")
+    }
+    mouse(.leftMouseDown, 230, 250)
+    mouse(.leftMouseDragged, 232, 251)
+    guard app.window.frame.origin == initial else { throw Failure("Click jitter moved wheel") }
+    mouse(.leftMouseDragged, 270, 270)
+    mouse(.leftMouseUp, 230, 250)
+    guard app.window.frame.origin == CGPoint(x: initial.x + 40, y: initial.y + 20), app.grab == nil,
+      !model.busy
+    else { throw Failure("Drag failed") }
+    print("PASS drag, click threshold, release without conversion")
     var stage = 0
     model.load(files)
     observer = model.$busy.filter { !$0 }.receive(on: DispatchQueue.main).sink { _ in
@@ -51,6 +73,15 @@ private var observer: AnyCancellable?
           app.release(at: top)
           guard model.busy else { throw Failure("Release did not merge") }
         case 2:
+          app.position(at: CGPoint(x: screen.midX, y: screen.midY))
+          mouse(.leftMouseDown, 230, 250)
+          guard app.grab != nil else { throw Failure("File badge is not draggable") }
+          mouse(.leftMouseDragged, 190, 230)
+          mouse(.leftMouseUp, 230, 250)
+          guard app.window.frame.origin == CGPoint(x: initial.x - 40, y: initial.y - 20),
+            model.files == files
+          else { throw Failure("File drag failed") }
+          print("PASS drag with PDF selection")
           let move = NSEvent.mouseEvent(
             with: .mouseMoved, location: CGPoint(x: 230, y: 387), modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: app.window.windowNumber,

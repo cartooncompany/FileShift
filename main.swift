@@ -2,6 +2,7 @@ import Carbon
 import SwiftUI
 
 final class Model: ObservableObject {
+  var handle = CGRect.zero
   @Published var files = [URL]()
   @Published var choices = [String]()
   @Published var query = "" {
@@ -206,6 +207,12 @@ struct Palette: View {
             }
           }.frame(width: 150).contentShape(Rectangle())
         }.buttonStyle(.plain)
+          .help("드래그해서 메뉴 이동 · 클릭해서 파일 선택")
+          .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .global)
+          } action: {
+            m.handle = $0
+          }
         if m.choices.isEmpty || m.failed {
           Text(m.status).font(.caption).lineLimit(3).help(m.status)
         } else if m.filtered.isEmpty {
@@ -298,7 +305,10 @@ final class WheelWindow: NSWindow {
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
   var pressed: CGPoint?
   var clicked: Int?
+  var grab: CGPoint?
+  var moving = false
   func dismiss() {
+    grab = nil
     pressed = nil
     clicked = nil
     window.orderOut(nil)
@@ -391,6 +401,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
       let p = e.locationInWindow
       let offset = CGPoint(x: p.x - 230, y: 230 - p.y)
       let hit = Wheel.hit(offset, count: m.filtered.count)
+      let inHandle = m.handle.contains(CGPoint(x: p.x, y: window.frame.height - p.y))
+      if let grab, e.type == .leftMouseDragged || e.type == .leftMouseUp {
+        let dx = p.x - grab.x
+        let dy = p.y - grab.y
+        if moving || hypot(dx, dy) >= 4 {
+          moving = true
+          position(at: CGPoint(x: window.frame.midX + dx, y: window.frame.midY + dy))
+        }
+        if e.type == .leftMouseUp {
+          self.grab = nil
+          if !moving && inHandle && !m.busy { m.browse() }
+        }
+        return nil
+      }
       switch e.type {
       case .mouseMoved, .leftMouseDragged:
         m.hover = hit
@@ -405,6 +429,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         pressed = nil
         if hypot(offset.x, offset.y) > (m.filtered.isEmpty ? 95 : Wheel.radius) {
           dismiss()
+          return nil
+        }
+        if e.type == .leftMouseDown, inHandle, hit == nil, !m.busy {
+          grab = p
+          moving = false
+          m.hover = nil
           return nil
         }
         if e.type == .leftMouseDown, let hit, !m.busy {
@@ -464,11 +494,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     m.shortcut = key.0
     UserDefaults.standard.set(sender.tag, forKey: "shortcut")
   }
-  @objc func show() {
-    let point = pressed ?? NSEvent.mouseLocation
+  func position(at point: CGPoint) {
     if let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main {
       window.setFrameOrigin(Wheel.origin(point, in: screen.visibleFrame))
     }
+  }
+  @objc func show() {
+    position(at: pressed ?? NSEvent.mouseLocation)
     NSApp.activate(ignoringOtherApps: true)
     window.makeKeyAndOrderFront(nil)
   }
